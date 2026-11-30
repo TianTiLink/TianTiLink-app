@@ -40,6 +40,14 @@ class XboardSubscribe {
   final int download; // 已用下行(字节)
   final int transferEnable; // 套餐总流量(字节)
   final int? expiredAt; // 到期 unix 秒,null=永不过期
+  final int? periodExpiredAt; // 周期套餐到期 unix 秒,null=纯永久流量包
+  final int? nextResetAt; // 下次每30天自动重置 unix 秒
+  final int periodQuota; // 本期周期总额(字节)
+  final int periodRemain; // 本期周期剩余(字节)
+  final int permanentQuota; // 随心用永久总额(字节)
+  final int permanentRemain; // 随心用永久剩余(字节)
+  final int queuedResetMonths; // 待生效续期重置总期数
+  final String queuedSummaryText; // 待生效续期摘要
   final String? planName;
 
   XboardSubscribe({
@@ -49,8 +57,31 @@ class XboardSubscribe {
     this.download = 0,
     this.transferEnable = 0,
     this.expiredAt,
+    this.periodExpiredAt,
+    this.nextResetAt,
+    this.periodQuota = 0,
+    this.periodRemain = 0,
+    this.permanentQuota = 0,
+    this.permanentRemain = 0,
+    this.queuedResetMonths = 0,
+    this.queuedSummaryText = '',
     this.planName,
-  }) : subscribeUrls = List.unmodifiable(<String>{subscribeUrl, ...?subscribeUrls}.where((value) => value.trim().isNotEmpty));
+  }) : subscribeUrls = List.unmodifiable(
+         <String>{subscribeUrl, ...?subscribeUrls}.where(
+           (value) => value.trim().isNotEmpty,
+         ),
+       );
+
+  int get usedBytes => upload + download;
+  int get remainBytes => transferEnable > usedBytes ? transferEnable - usedBytes : 0;
+  double get usageRatio =>
+      transferEnable > 0 ? (usedBytes / transferEnable).clamp(0.0, 1.0) : 0.0;
+  int? get displayExpiredAt => periodExpiredAt ?? expiredAt;
+  bool get hasPermanentPool => permanentRemain > 0;
+  bool get isTrafficExhausted =>
+      transferEnable > 0 && usedBytes >= transferEnable;
+  bool get isTrafficLow =>
+      transferEnable > 0 && !isTrafficExhausted && usageRatio >= 0.85;
 
   bool isExpiredAt(DateTime now) {
     final expiry = expiredAt;
@@ -341,6 +372,37 @@ class XboardApi {
     return uri.toString();
   }
 
+  static XboardSubscribe parseAccountSubscribe(
+    Map<String, dynamic> data, {
+    required String subscribeUrl,
+  }) {
+    final plan = data['plan'];
+    final urls = (data['subscribe_urls'] as List?)
+        ?.map((value) => value.toString())
+        .where((value) => value.isNotEmpty)
+        .toList();
+    return XboardSubscribe(
+      subscribeUrl: subscribeUrl,
+      subscribeUrls: urls,
+      upload: _int(data['u']),
+      download: _int(data['d']),
+      transferEnable: _int(data['transfer_enable']),
+      expiredAt: data['expired_at'] == null ? null : _int(data['expired_at']),
+      periodExpiredAt: data['period_expired_at'] == null
+          ? null
+          : _int(data['period_expired_at']),
+      nextResetAt:
+          data['next_reset_at'] == null ? null : _int(data['next_reset_at']),
+      periodQuota: _int(data['period_quota']),
+      periodRemain: _int(data['period_remain']),
+      permanentQuota: _int(data['permanent_quota']),
+      permanentRemain: _int(data['permanent_remain']),
+      queuedResetMonths: _int(data['queued_reset_months']),
+      queuedSummaryText: data['queued_summary_text']?.toString().trim() ?? '',
+      planName: plan is Map ? plan['name']?.toString() : null,
+    );
+  }
+
   Future<XboardSubscribe> getSubscribe(String authData) async {
     final resp = await http
         .get(
@@ -353,17 +415,25 @@ class XboardApi {
     if (url == null || url.isEmpty) {
       throw XboardNoSubscriptionException();
     }
-    final plan = data['plan'];
-    final urls = (data['subscribe_urls'] as List?)?.map((value) => value.toString()).where((value) => value.isNotEmpty).toList();
-    return XboardSubscribe(
-      subscribeUrl: url,
-      subscribeUrls: urls,
-      upload: _int(data['u']),
-      download: _int(data['d']),
-      transferEnable: _int(data['transfer_enable']),
-      expiredAt: data['expired_at'] == null ? null : _int(data['expired_at']),
-      planName: plan is Map ? plan['name']?.toString() : null,
-    );
+    return parseAccountSubscribe(data, subscribeUrl: url);
+  }
+
+  /// 读取账户套餐概览（即使流量耗尽或刚到期未签发 subscribe_url，仍返回完整套餐状态供界面展示）。
+  Future<XboardSubscribe?> getAccountSubscriptionOverview(
+    String authData,
+  ) async {
+    final resp = await http
+        .get(
+          _u('/api/v1/unified-admin/customer/account'),
+          headers: {'Authorization': authData, 'Accept': 'application/json'},
+        )
+        .timeout(timeout);
+    final data = _unwrap(resp, badAuthMsg: '登录已过期,请重新登录');
+    if (data['plan'] == null || data['status']?.toString() == 'none') {
+      return null;
+    }
+    final url = data['subscribe_url']?.toString() ?? '';
+    return parseAccountSubscribe(data, subscribeUrl: url);
   }
 
   /// 取当前用户的邀请码。TianTi Core 在注册时已为每个账号生成唯一邀请码。
@@ -521,6 +591,29 @@ class XboardApi {
       throw XboardApiException('下单响应缺少订单号');
     }
     return tradeNo;
+  }
+
+  /// 取消待支付订单。
+  Future<void> cancelOrder(String authData, String tradeNo) async {
+    final resp = await http
+        .post(
+          _u('/api/v1/unified-admin/customer/orders/cancel'),
+          headers: _jsonAuth(authData),
+          body: jsonEncode({'trade_no': tradeNo}),
+        )
+        .timeout(timeout);
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      throw XboardApiException('登录已过期,请重新登录');
+    }
+    if (resp.statusCode >= 400) {
+      dynamic body;
+      try {
+        body = jsonDecode(utf8.decode(resp.bodyBytes));
+      } catch (_) {}
+      throw XboardApiException(
+        (body is Map ? body['message'] : null)?.toString() ?? '取消订单失败',
+      );
+    }
   }
 
   /// 支付方式列表。

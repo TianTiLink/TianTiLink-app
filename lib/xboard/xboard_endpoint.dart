@@ -31,7 +31,12 @@ const Map<String, String> _kCanonicalClientFiles = <String, String>{
   'macos_intel': 'TianTiLink-macos-intel.zip',
 };
 
-const List<String> _kSeedApiHosts = <String>['https://pafslnnalksdf.xyz'];
+const List<String> _kSeedApiHosts = <String>[
+  'https://pafslnnalksdf.xyz',
+  'https://yunqiecom.xyz',
+  'https://tiantitx.xyz',
+  'https://tiantia.xyz',
+];
 
 class TtEndpointResult {
   final String activeBase;
@@ -73,6 +78,16 @@ class TtEndpointResult {
       abi: Abi.current(),
     );
   }
+
+  ({String url, String password})? get chinaDownload =>
+      selectClientChinaDownload(
+        config: config,
+        platform: _platformKey,
+        abi: Abi.current(),
+      );
+
+  String? get chinaDownloadUrl => chinaDownload?.url;
+  String get chinaDownloadPassword => chinaDownload?.password ?? '';
 
   bool get updateForce => config['update_force'] == true;
   String get updateNote => (config['update_note'] ?? '').toString();
@@ -142,6 +157,36 @@ String? selectClientDownloadUrl({
     if (itemPlatform != wantedPlatform) continue;
     final path = item['download_url']?.toString().trim() ?? '';
     if (path.isNotEmpty) return resolve(path);
+  }
+  return null;
+}
+
+({String url, String password})? selectClientChinaDownload({
+  required Map<String, dynamic> config,
+  required String platform,
+  required Abi abi,
+}) {
+  final key = clientDownloadKeyFor(platform: platform, abi: abi);
+  final canonical = _kCanonicalClientFiles[key]?.toLowerCase();
+  final unifiedDownloads = config['client_downloads'];
+  if (unifiedDownloads is List && canonical != null) {
+    for (final item in unifiedDownloads) {
+      if (item is! Map) continue;
+      final declaredName = item['name']?.toString().trim().toLowerCase() ?? '';
+      final chinaUrl = item['china_download_url']?.toString().trim() ?? '';
+      if (declaredName == canonical &&
+          (chinaUrl.startsWith('https://') || chinaUrl.startsWith('http://'))) {
+        final pw = item['china_download_password']?.toString().trim() ?? '';
+        return (url: chinaUrl, password: pw.isEmpty ? '8888' : pw);
+      }
+    }
+  }
+  final lanzou = config['lanzou_downloads'];
+  if (lanzou is Map) {
+    final url = lanzou[key]?.toString().trim() ?? '';
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      return (url: url, password: '8888');
+    }
   }
   return null;
 }
@@ -372,26 +417,64 @@ Future<TtEndpointResult> _activate(
   return TtEndpointResult(base, true, config, currentVersion: currentVersion);
 }
 
+Future<(String, Map<String, dynamic>)?> _raceProbes(
+  List<String> candidates,
+  Duration timeout,
+) async {
+  if (candidates.isEmpty) return null;
+  if (candidates.length == 1) {
+    try {
+      final cfg = await _probe(candidates.first, timeout);
+      return (candidates.first, cfg);
+    } catch (_) {
+      return null;
+    }
+  }
+  final completer = Completer<(String, Map<String, dynamic>)?>();
+  var remaining = candidates.length;
+  for (final base in candidates) {
+    unawaited(() async {
+      try {
+        final cfg = await _probe(base, timeout);
+        if (!completer.isCompleted) {
+          completer.complete((base, cfg));
+        }
+      } catch (_) {
+        remaining--;
+        if (remaining <= 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      }
+    }());
+  }
+  return completer.future;
+}
+
 Future<TtEndpointResult> resolveEndpoint({
   required String currentVersion,
   Duration perTry = const Duration(seconds: 6),
 }) async {
   final candidates = await _candidates();
-  for (final base in candidates) {
-    try {
-      final config = await _probe(base, perTry);
-      return _activate(base, config, currentVersion);
-    } catch (_) {}
+  for (var start = 0; start < candidates.length; start += 4) {
+    final end = start + 4 < candidates.length ? start + 4 : candidates.length;
+    final winner = await _raceProbes(candidates.sublist(start, end), perTry);
+    if (winner != null) {
+      return _activate(winner.$1, winner.$2, currentVersion);
+    }
   }
 
   final discovered = await _fetchBootstrapDomains(perTry);
   await _cacheApiDomains(discovered);
-  for (final base in discovered) {
-    if (candidates.contains(base)) continue;
-    try {
-      final config = await _probe(base, perTry);
-      return _activate(base, config, currentVersion);
-    } catch (_) {}
+  final freshDomains = discovered
+      .where((base) => !candidates.contains(base))
+      .toList();
+  final discoveredWinner = await _raceProbes(freshDomains, perTry);
+  if (discoveredWinner != null) {
+    return _activate(
+      discoveredWinner.$1,
+      discoveredWinner.$2,
+      currentVersion,
+    );
   }
 
   // Last resort: fixed IPs with trusted IP-address TLS certificates (primary

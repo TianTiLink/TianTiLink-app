@@ -28,9 +28,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'xboard_api.dart';
 import 'xboard_auth.dart';
+import 'xboard_endpoint.dart';
 
 const Duration kTianTiRoutineRefreshInterval = Duration(hours: 1);
 const Duration kTianTiHealingCooldown = Duration(minutes: 5);
+const List<Duration> kTianTiEmptyProfileRetryDelays = <Duration>[
+  Duration(seconds: 2),
+  Duration(seconds: 5),
+  Duration(seconds: 10),
+];
 const List<String> kTianTiSubscriptionFallbackHosts = <String>[
   '107.148.152.214:45618',
   '104.233.158.99:45618',
@@ -97,8 +103,12 @@ bool shouldTianTiAutoRefresh({
   required DateTime? lastRefreshTime,
   required bool force,
   String reason = 'routine',
+  bool hasLocalProfile = true,
   DateTime? now,
 }) {
+  if (!hasLocalProfile) {
+    return true;
+  }
   if (!force && reason == 'startup') {
     return true;
   }
@@ -306,6 +316,60 @@ Future<bool> autoRefreshTianTiSubscription({
   }
 }
 
+bool _hasLocalTianTiProfile() {
+  final c = globalState.container;
+  final subUrl = c.read(xboardAuthProvider).subscribeUrl;
+  return c.read(profilesProvider).any(
+    (p) => isTianTiManagedSubscription(p, subscribeUrl: subUrl),
+  );
+}
+
+bool _emptyProfileHealingInFlight = false;
+
+void _scheduleEmptyProfileSelfHealing() {
+  if (_emptyProfileHealingInFlight) return;
+  _emptyProfileHealingInFlight = true;
+  unawaited(() async {
+    try {
+      for (var i = 0; i < kTianTiEmptyProfileRetryDelays.length; i++) {
+        await Future<void>.delayed(kTianTiEmptyProfileRetryDelays[i]);
+        final c = globalState.container;
+        final auth = c.read(xboardAuthProvider);
+        if (!auth.loggedIn || auth.authData == null || _hasLocalTianTiProfile()) {
+          return;
+        }
+        try {
+          final probed = await resolveEndpoint(currentVersion: '0.0.0');
+          if (probed.online) {
+            await c.read(xboardAuthProvider.notifier).adoptBase(probed.activeBase);
+          }
+        } catch (_) {}
+        try {
+          final url = await c.read(xboardAuthProvider.notifier).refreshSubscribe();
+          if (url != null && url.isNotEmpty) {
+            await importXboardSubscription(url, forceApply: true);
+            commonPrint.log(
+              '[TianTi] Empty-profile self-healing succeeded on retry #${i + 1}',
+              logLevel: LogLevel.info,
+            );
+            return;
+          }
+        } on XboardNoSubscriptionException {
+          await clearTianTiSubscriptionProfiles(subscribeUrl: auth.subscribeUrl);
+          return;
+        } catch (e) {
+          commonPrint.log(
+            '[TianTi] Empty-profile self-healing retry #${i + 1} failed: $e',
+            logLevel: LogLevel.warning,
+          );
+        }
+      }
+    } finally {
+      _emptyProfileHealingInFlight = false;
+    }
+  }());
+}
+
 Future<bool> _performAutoRefresh({
   required bool force,
   required String reason,
@@ -319,6 +383,7 @@ Future<bool> _performAutoRefresh({
     return false;
   }
 
+  final hasLocal = _hasLocalTianTiProfile();
   final sp = await SharedPreferences.getInstance();
   final now = DateTime.now();
   final lastRoutineMs = sp.getInt(_kLastAutoRefreshTime);
@@ -335,6 +400,7 @@ Future<bool> _performAutoRefresh({
     lastRefreshTime: lastCheckTime,
     force: force,
     reason: reason,
+    hasLocalProfile: hasLocal,
     now: now,
   )) {
     return false;
@@ -358,6 +424,7 @@ Future<bool> _performAutoRefresh({
     if (fallbackSub != null && fallbackSub.trim().isNotEmpty) {
       freshMihomoUrl = XboardApi.toMihomoUrl(fallbackSub);
     } else {
+      if (!hasLocal) _scheduleEmptyProfileSelfHealing();
       return false;
     }
   }
@@ -369,7 +436,7 @@ Future<bool> _performAutoRefresh({
   try {
     final result = await importXboardSubscription(
       freshMihomoUrl,
-      forceApply: force,
+      forceApply: force || !hasLocal,
     );
     final nowMs = now.millisecondsSinceEpoch;
     await sp.setInt(_kLastAutoRefreshTime, nowMs);
@@ -386,6 +453,7 @@ Future<bool> _performAutoRefresh({
       '[TianTi] Auto-refresh ($reason) sync error: $error',
       logLevel: LogLevel.warning,
     );
+    if (!hasLocal) _scheduleEmptyProfileSelfHealing();
     return false;
   }
 }

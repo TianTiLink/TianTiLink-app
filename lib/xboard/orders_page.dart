@@ -65,6 +65,31 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     }
   }
 
+  String? _cancellingTradeNo;
+
+  Future<void> _cancelPendingOrder(String tradeNo) async {
+    if (_cancellingTradeNo != null || tradeNo.isEmpty) return;
+    final auth = ref.read(xboardAuthProvider);
+    final token = auth.authData;
+    if (token == null) return;
+    setState(() => _cancellingTradeNo = tradeNo);
+    try {
+      await XboardApi(auth.panelUrl).cancelOrder(token, tradeNo);
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('待支付订单已取消')));
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('取消订单失败:$e')));
+    } finally {
+      if (mounted) setState(() => _cancellingTradeNo = null);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -169,6 +194,23 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
           _kv('金额', '¥${amount.toStringAsFixed(2)}'),
           _kv('支付方式', '${o['payment_name'] ?? '尚未选择'}'),
           _kv('下单时间', _date(o['created_at'])),
+          if (s == 0 && (o['trade_no']?.toString().isNotEmpty ?? false)) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton.icon(
+                onPressed: _cancellingTradeNo == o['trade_no']?.toString()
+                    ? null
+                    : () => _cancelPendingOrder(o['trade_no'].toString()),
+                icon: const Icon(Icons.close_rounded, size: 16),
+                label: Text(
+                  _cancellingTradeNo == o['trade_no']?.toString()
+                      ? '取消中…'
+                      : '取消订单',
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

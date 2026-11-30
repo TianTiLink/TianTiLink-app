@@ -393,18 +393,22 @@ class NetworkDetection extends _$NetworkDetection
     }, duration: commonDuration);
   }
 
-  Future<void> _checkIp() async {
+  void forceCheck() {
+    _checkIp(force: true);
+  }
+
+  Future<void> _checkIp({bool force = false, int retryAttempt = 0}) async {
     final isInit = ref.read(initProvider);
     if (!isInit) {
       return;
     }
     final isStart = ref.read(isStartProvider);
-    if (!isStart && _preIsStart == false && state.ipInfo != null) {
+    if (!force && !isStart && _preIsStart == false && state.ipInfo != null) {
       return;
     }
     final cancelToken = CancelToken();
     final version = _resetCheckSession(cancelToken);
-    commonPrint.log('checkIp start');
+    commonPrint.log('checkIp start (attempt: ${retryAttempt + 1})');
     state = state.copyWith(isLoading: true, ipInfo: null);
     _preIsStart = isStart;
     final res = await request.checkIp(cancelToken: cancelToken);
@@ -417,7 +421,11 @@ class NetworkDetection extends _$NetworkDetection
     }
     final ipInfo = res.data;
     if (ipInfo == null) {
-      _delayTimeoutDisplay(version);
+      if (retryAttempt == 0) {
+        _scheduleAutoRetry(version);
+      } else {
+        _delayTimeoutDisplay(version);
+      }
       return;
     }
     state = state.copyWith(isLoading: false, ipInfo: ipInfo);
@@ -430,6 +438,17 @@ class NetworkDetection extends _$NetworkDetection
     _cancelToken = cancelToken;
     previousCancelToken?.cancel();
     return version;
+  }
+
+  void _scheduleAutoRetry(int version) {
+    _cancelTimeoutTimer();
+    _timeoutTimer = Timer(const Duration(seconds: 2), () {
+      _timeoutTimer = null;
+      if (!ref.mounted || version != _checkVersion || state.ipInfo != null) {
+        return;
+      }
+      _checkIp(force: true, retryAttempt: 1);
+    });
   }
 
   void _delayTimeoutDisplay(int version) {

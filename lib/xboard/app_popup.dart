@@ -7,6 +7,7 @@
 // 依赖 url_launcher(FlClash 已有)。import 路径按你的品牌包名改。
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -19,7 +20,7 @@ bool _versionShownOnce = false;
 
 /// 版本检查弹窗 —— 后台 tt_appconfig.versions 高于当前安装版本时弹「建议更新」。
 /// 默认非强制(可点「稍后再说」继续用);后台勾了强制更新且配了下载地址才真正阻断。
-/// 下载地址来自后台按平台配置的 downloads,点「前往更新」用系统浏览器打开。
+/// 下载地址同时提供官方极速直链与大陆备用网盘通道(自动复制提取码)。
 Future<void> maybeShowVersionUpdate(
     BuildContext context, WidgetRef ref, TtEndpointResult r) async {
   if (_versionShownOnce) return;
@@ -29,11 +30,14 @@ Future<void> maybeShowVersionUpdate(
 
   final latest = (r.latestVersion ?? '').trim();
   final url = (r.downloadUrl ?? '').trim();
+  final chinaUrl = (r.chinaDownloadUrl ?? '').trim();
+  final chinaPw = r.chinaDownloadPassword.trim();
+  final hasAnyDownload = url.isNotEmpty || chinaUrl.isNotEmpty;
   final note = r.updateNote.isNotEmpty
       ? r.updateNote
-      : '发现新版本，建议更新到最新版以获得更稳定的连接与体验。';
+      : '发现新版本，优化了套餐叠加、节点自动连接与选路速度，建议立即升级体验。';
   // 只有「后台开启了强制更新」且「确实配置了下载地址」才强制阻断，避免配置疏漏卡死用户。
-  final bool force = r.updateForce && url.isNotEmpty;
+  final bool force = r.updateForce && hasAnyDownload;
 
   await showDialog<void>(
     context: context,
@@ -50,10 +54,18 @@ Future<void> maybeShowVersionUpdate(
               Text(note),
               Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: Text('当前版本:v${r.currentVersion}',
+                child: Text('当前版本: v${r.currentVersion}',
                     style:
                         const TextStyle(color: Colors.grey, fontSize: 12)),
               ),
+              if (chinaUrl.isNotEmpty && chinaPw.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '大陆备用网盘提取码：$chinaPw（点击网盘按钮会自动复制）',
+                    style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                  ),
+                ),
               if (force)
                 const Padding(
                   padding: EdgeInsets.only(top: 12),
@@ -68,8 +80,33 @@ Future<void> maybeShowVersionUpdate(
             TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: const Text('稍后再说')),
+          if (chinaUrl.isNotEmpty)
+            OutlinedButton.icon(
+              onPressed: () async {
+                if (chinaPw.isNotEmpty) {
+                  await Clipboard.setData(ClipboardData(text: chinaPw));
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(
+                        content: Text('已自动复制提取码 $chinaPw，正在打开大陆备用网盘…'),
+                      ),
+                    );
+                  }
+                }
+                final uri = Uri.tryParse(chinaUrl);
+                if (uri != null &&
+                    (uri.scheme == 'http' || uri.scheme == 'https')) {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                }
+                if (!force && ctx.mounted) Navigator.of(ctx).pop();
+              },
+              icon: const Icon(Icons.cloud_download_outlined, size: 17),
+              label: Text(
+                chinaPw.isNotEmpty ? '大陆网盘(码:$chinaPw)' : '大陆备用网盘',
+              ),
+            ),
           if (url.isNotEmpty)
-            FilledButton(
+            FilledButton.icon(
               onPressed: () async {
                 final uri = Uri.tryParse(url);
                 // 只允许 http/https,拦截可疑协议。
@@ -79,7 +116,8 @@ Future<void> maybeShowVersionUpdate(
                 }
                 if (!force && ctx.mounted) Navigator.of(ctx).pop();
               },
-              child: const Text('前往更新'),
+              icon: const Icon(Icons.rocket_launch_rounded, size: 17),
+              label: const Text('官方极速下载'),
             ),
         ],
       ),

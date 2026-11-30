@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 const Color _kIndigo = Color(0xFF2B2F77);
 const Color _kRefreshBlue = Color(0xFF295EA8);
 const Color _kDelayTeal = Color(0xFF157A7E);
+const Color _kFastestAmber = Color(0xFFB7791F);
 const Color _kGreen = Color(0xFF2E7D53);
 const Color _kRed = Color(0xFFB23A48);
 
@@ -33,16 +34,20 @@ class ProxiesConnectBar extends ConsumerWidget {
   final bool enabled;
   final VoidCallback? onRefreshSubscription;
   final VoidCallback? onTestDelay;
+  final VoidCallback? onSelectFastest;
   final bool refreshingSubscription;
   final bool testingDelay;
+  final bool selectingFastest;
 
   const ProxiesConnectBar({
     super.key,
     this.enabled = true,
     this.onRefreshSubscription,
     this.onTestDelay,
+    this.onSelectFastest,
     this.refreshingSubscription = false,
     this.testingDelay = false,
+    this.selectingFastest = false,
   });
 
   @override
@@ -87,8 +92,10 @@ class ProxiesConnectBar extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: 8),
-            // 刷新订阅 / 延迟检测 横板双按钮(与下方 智能 / 全局 同款圆角横板,独立配色)
-            if (onRefreshSubscription != null || onTestDelay != null) ...[
+            // 刷新订阅 / 延迟检测 / 智能最快 横板操作栏
+            if (onRefreshSubscription != null ||
+                onTestDelay != null ||
+                onSelectFastest != null) ...[
               Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
@@ -114,12 +121,28 @@ class ProxiesConnectBar extends ConsumerWidget {
                     _actionBtn(
                       context: context,
                       label: testingDelay ? '检测中…' : '延迟检测',
-                      tip: '本地网络依次检测节点延迟（低于 300ms 自动跳过）',
+                      tip: '检测当前分组节点连通延迟',
                       icon: Icons.network_ping_rounded,
                       color: _kDelayTeal,
                       loading: testingDelay,
-                      onTap: (!enabled || testingDelay) ? null : onTestDelay,
+                      onTap: (!enabled || testingDelay || selectingFastest)
+                          ? null
+                          : onTestDelay,
                     ),
+                    if (onSelectFastest != null) ...[
+                      const SizedBox(width: 6),
+                      _actionBtn(
+                        context: context,
+                        label: selectingFastest ? '优选…' : '智能最快',
+                        tip: '自动测速并一键切换至当前延迟最低的可用节点',
+                        icon: Icons.bolt_rounded,
+                        color: _kFastestAmber,
+                        loading: selectingFastest,
+                        onTap: (!enabled || testingDelay || selectingFastest)
+                            ? null
+                            : onSelectFastest,
+                      ),
+                    ],
                   ],
                 ),
               ),

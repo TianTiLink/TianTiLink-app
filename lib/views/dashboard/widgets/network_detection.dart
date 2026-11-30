@@ -40,7 +40,9 @@ class _NetworkDetectionState extends ConsumerState<NetworkDetection> {
     return SizedBox(
       height: getWidgetHeight(1),
       child: CommonCard(
-        onPressed: () {},
+        onPressed: () {
+          ref.read(networkDetectionProvider.notifier).forceCheck();
+        },
         child: Column(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
@@ -109,9 +111,9 @@ class _NetworkDetectionState extends ConsumerState<NetworkDetection> {
                         )
                       : isLoading == false && ipInfo == null
                       ? Text(
-                          'Timeout',
+                          '点击重新检测',
                           style: context.textTheme.bodyMedium
-                              ?.copyWith(color: Colors.red)
+                              ?.copyWith(color: context.colorScheme.primary)
                               .adjustSize(1),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

@@ -390,22 +390,20 @@ class _AccountPageState extends ConsumerState<AccountPage> {
     }
     final previousSubscription = auth.subscribeUrl;
     try {
-      final info = await XboardApi(auth.panelUrl).getSubscribe(token);
+      final info = await XboardApi(
+        auth.panelUrl,
+      ).getAccountSubscriptionOverview(token);
+      if (info == null || info.subscribeUrl.isEmpty) {
+        try {
+          await ref.read(xboardAuthProvider.notifier).clearSubscription();
+          await clearTianTiSubscriptionProfiles(
+            subscribeUrl: previousSubscription,
+          );
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() {
         _info = info;
-        _loading = false;
-      });
-    } on XboardNoSubscriptionException {
-      try {
-        await ref.read(xboardAuthProvider.notifier).clearSubscription();
-        await clearTianTiSubscriptionProfiles(
-          subscribeUrl: previousSubscription,
-        );
-      } catch (_) {}
-      if (!mounted) return;
-      setState(() {
-        _info = null;
         _error = null;
         _loading = false;
       });
@@ -759,12 +757,17 @@ class _AccountPageState extends ConsumerState<AccountPage> {
       return _expiredBlock(info);
     }
 
-    final used = info.upload + info.download;
+    final used = info.usedBytes;
     final total = info.transferEnable;
-    final ratio = total > 0 ? (used / total).clamp(0.0, 1.0) : 0.0;
-    final remain = total > used ? total - used : 0;
+    final ratio = info.usageRatio;
+    final remain = info.remainBytes;
+    final exhausted = info.isTrafficExhausted;
+    final expireLabel = info.displayExpiredAt != null
+        ? '有效期至 ${_expire(info.displayExpiredAt)}'
+        : (info.hasPermanentPool ? '随心用长期有效' : '长期有效');
 
     return _glassBox(
+      accentColor: exhausted ? _kExpired : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -773,8 +776,8 @@ class _AccountPageState extends ConsumerState<AccountPage> {
             children: [
               Text(
                 total > 0 ? _gb(remain) : _gb(used),
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: exhausted ? _kExpired : Colors.white,
                   fontSize: 26,
                   fontWeight: FontWeight.bold,
                 ),
@@ -783,8 +786,13 @@ class _AccountPageState extends ConsumerState<AccountPage> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Text(
-                  total > 0 ? 'GB 剩余' : 'GB 已用(不限量)',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  exhausted
+                      ? 'GB 剩余（本期已耗尽）'
+                      : (total > 0 ? 'GB 剩余可用' : 'GB 已用(不限量)'),
+                  style: TextStyle(
+                    color: exhausted ? _kExpired : Colors.white70,
+                    fontSize: 12,
+                  ),
                 ),
               ),
             ],
@@ -796,25 +804,72 @@ class _AccountPageState extends ConsumerState<AccountPage> {
               value: total > 0 ? ratio : null,
               minHeight: 7,
               backgroundColor: Colors.white24,
-              valueColor: const AlwaysStoppedAnimation(_kAmber),
+              valueColor: AlwaysStoppedAnimation(
+                exhausted ? _kExpired : _kAmber,
+              ),
             ),
           ),
           const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                total > 0
-                    ? '已用 ${_gb(used)} / ${_gb(total)} GB'
-                    : '已用 ${_gb(used)} GB',
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
+              Flexible(
+                child: Text(
+                  total > 0
+                      ? '已用 ${_gb(used)} / ${_gb(total)} GB'
+                      : '已用 ${_gb(used)} GB',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
               ),
+              const SizedBox(width: 8),
               Text(
-                '到期 ${_expire(info.expiredAt)}',
+                expireLabel,
                 style: const TextStyle(color: Colors.white70, fontSize: 12),
               ),
             ],
           ),
+          if (info.nextResetAt != null) ...[
+            const SizedBox(height: 5),
+            Text(
+              '🔄 下次流量自动重置：${_expire(info.nextResetAt)}',
+              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+            ),
+          ],
+          if (info.hasPermanentPool && info.periodQuota > 0) ...[
+            const SizedBox(height: 4),
+            Text(
+              '💎 含随心用永久余额 ${_gb(info.permanentRemain)} GB（永不过期、不随月度清零）',
+              style: const TextStyle(color: _kAmber, fontSize: 11.5),
+            ),
+          ],
+          if (info.queuedSummaryText.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(
+              '📦 待生效续期：${info.queuedSummaryText}',
+              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+            ),
+          ],
+          if (exhausted || info.isTrafficLow) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: exhausted ? _kExpired : _kAmber,
+                  foregroundColor: _kIndigoDeep,
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () => Navigator.of(
+                  context,
+                ).push(MaterialPageRoute(builder: (_) => const PlansPage())),
+                icon: const Icon(Icons.bolt_rounded, size: 17),
+                label: Text(
+                  exhausted ? '立即续费 / 加购随心用恢复连接' : '流量即将用尽 · 加购随心用或升级',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

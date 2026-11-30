@@ -158,8 +158,24 @@ class _PlansPageState extends ConsumerState<PlansPage> {
       );
     } on XboardApiException catch (e) {
       _dismissLoader();
-      _snack(e.message); // 常见:已有未支付订单 → 提示去「我的订单」
-      return;
+      if (e.message.contains('定制专线') || e.message.contains('在线客服')) {
+        await _consultCustomLine();
+        return;
+      }
+      if (e.message.contains('未支付') || e.message.contains('待支付')) {
+        final retried = await _tryResolvePendingOrderAndRetry(
+          api: api,
+          token: a.token,
+          planId: planId,
+          periodKey: periodKey,
+          reasonMessage: e.message,
+        );
+        if (retried == null) return;
+        tradeNo = retried;
+      } else {
+        _snack(e.message);
+        return;
+      }
     } catch (e) {
       _dismissLoader();
       _snack('创建订单失败:$e');
@@ -223,6 +239,61 @@ class _PlansPageState extends ConsumerState<PlansPage> {
       ),
     );
     if (paid == true) await _onPaid();
+  }
+
+  Future<String?> _tryResolvePendingOrderAndRetry({
+    required XboardApi api,
+    required String token,
+    required int planId,
+    required String periodKey,
+    required String reasonMessage,
+  }) async {
+    if (!mounted) return null;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('存在待支付订单'),
+        content: Text(
+          '$reasonMessage\n\n是否为您自动取消旧的未支付订单，并立即创建当前新订单？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('暂不处理'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: _kIndigo,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('取消旧单并继续'),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true || !mounted) return null;
+    _showBlockingLoader('正在清理旧订单并重新下单…');
+    try {
+      final orders = await api.fetchOrders(token);
+      for (final item in orders) {
+        final statusKey = item['status_key']?.toString() ?? '';
+        final statusInt = _toInt(item['status']);
+        final tNo = item['trade_no']?.toString() ?? '';
+        if (tNo.isNotEmpty && (statusKey == 'pending' || statusInt == 0)) {
+          await api.cancelOrder(token, tNo);
+        }
+      }
+      return await api.createOrder(token, planId: planId, period: periodKey);
+    } on XboardApiException catch (e) {
+      _dismissLoader();
+      _snack(e.message);
+      return null;
+    } catch (e) {
+      _dismissLoader();
+      _snack('重试下单失败:$e');
+      return null;
+    }
   }
 
   Future<Map<String, dynamic>?> _pickMethod(
@@ -362,9 +433,34 @@ class _PlansPageState extends ConsumerState<PlansPage> {
       onRefresh: _load,
       child: ListView.separated(
         padding: const EdgeInsets.all(16),
-        itemCount: _plans.length,
+        itemCount: _plans.length + 1,
         separatorBuilder: (_, __) => const SizedBox(height: 14),
-        itemBuilder: (_, i) => _planCard(_plans[i]),
+        itemBuilder: (_, i) {
+          if (i == 0) {
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: _kIndigo.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: _kIndigo.withOpacity(0.24)),
+              ),
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.verified_user_outlined, size: 18, color: _kAmber),
+                  SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      '无损叠加保障：升级高档套餐立即叠加当前剩余流量；提前续费自动排队顺延、绝不清零；「随心用」一次性流量包永不过期。',
+                      style: TextStyle(fontSize: 12.5, height: 1.45),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+          return _planCard(_plans[i - 1]);
+        },
       ),
     );
   }

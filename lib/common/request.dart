@@ -77,12 +77,11 @@ class Request {
 
   final Map<String, IpInfo Function(Map<String, dynamic>)> _ipInfoSources = {
     'https://ipwho.is': IpInfo.fromIpWhoIsJson,
-    'https://api.myip.com': IpInfo.fromMyIpJson,
-    'https://ipapi.co/json': IpInfo.fromIpApiCoJson,
-    'https://ident.me/json': IpInfo.fromIdentMeJson,
-    'http://ip-api.com/json': IpInfo.fromIpAPIJson,
     'https://api.ip.sb/geoip': IpInfo.fromIpSbJson,
+    'https://api.myip.com': IpInfo.fromMyIpJson,
     'https://ipinfo.io/json': IpInfo.fromIpInfoIoJson,
+    'https://ident.me/json': IpInfo.fromIdentMeJson,
+    'https://ipapi.co/json': IpInfo.fromIpApiCoJson,
   };
 
   Future<Result<IpInfo?>> checkIp({CancelToken? cancelToken}) async {
@@ -102,12 +101,17 @@ class Request {
             cancelToken: token,
             options: Options(responseType: ResponseType.json),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 8));
       future
           .then((res) {
             if (res.statusCode == HttpStatus.ok && res.data != null) {
-              completer.complete(Result.success(source.value(res.data!)));
-              return;
+              try {
+                final parsed = source.value(res.data!);
+                if (parsed.ip.trim().isNotEmpty) {
+                  completer.complete(Result.success(parsed));
+                  return;
+                }
+              } catch (_) {}
             }
             commonPrint.log('checkIp data empty', logLevel: LogLevel.info);
             failureCount++;

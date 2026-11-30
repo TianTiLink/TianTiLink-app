@@ -7,6 +7,7 @@ import 'package:fl_clash/views/proxies/common.dart';
 import 'package:fl_clash/views/proxies/list.dart';
 import 'package:fl_clash/views/proxies/providers.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:fl_clash/xboard/plans_page.dart';
 import 'package:fl_clash/xboard/proxies_connect_bar.dart';
 import 'package:fl_clash/xboard/xboard_api.dart';
 import 'package:fl_clash/xboard/xboard_auth.dart';
@@ -31,6 +32,25 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
   bool _isTab = false;
   bool _refreshingSub = false;
   bool _testingDelay = false;
+  bool _selectingFastest = false;
+  XboardSubscribe? _accountOverview;
+
+  Future<void> _loadAccountOverviewIfNeeded() async {
+    final auth = ref.read(xboardAuthProvider);
+    final token = auth.authData;
+    if (!auth.loggedIn || token == null) {
+      if (mounted && _accountOverview != null) {
+        setState(() => _accountOverview = null);
+      }
+      return;
+    }
+    try {
+      final info = await XboardApi(
+        auth.panelUrl,
+      ).getAccountSubscriptionOverview(token);
+      if (mounted) setState(() => _accountOverview = info);
+    } catch (_) {}
+  }
 
   // 刷新订阅:从面板重拉最新节点并按需应用(内容未变时不打断当前活跃连接)。
   Future<void> _refreshSubscription() async {
@@ -45,6 +65,7 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
       if (url == null) throw '未登录或获取节点失败';
       final result = await importXboardSubscription(url);
       await recordManualSubscriptionRefreshTime();
+      await _loadAccountOverviewIfNeeded();
       messenger
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -58,17 +79,18 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
       final removed = await clearTianTiSubscriptionProfiles(
         subscribeUrl: previousSubscription,
       );
+      await _loadAccountOverviewIfNeeded();
+      final ov = _accountOverview;
+      final reasonText = ov != null && ov.isTrafficExhausted
+          ? '本期套餐流量已用尽，请前往续费或加购「随心用」立即恢复节点连接。'
+          : (ov != null && ov.isExpiredAt(DateTime.now())
+                ? '当前套餐已到期，请续费套餐后刷新获取节点。'
+                : (removed > 0
+                      ? '当前账号没有有效套餐，已清除旧节点。请购买套餐后再刷新。'
+                      : '当前账号没有有效套餐，请购买套餐后再刷新节点。'));
       messenger
         ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(
-              removed > 0
-                  ? '当前账号没有有效套餐，已清除旧节点。请购买套餐后再刷新。'
-                  : '当前账号没有有效套餐，请购买套餐后再刷新节点。',
-            ),
-          ),
-        );
+        ..showSnackBar(SnackBar(content: Text(reasonText)));
     } catch (e) {
       messenger
         ..hideCurrentSnackBar()
@@ -118,6 +140,102 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
         ..showSnackBar(SnackBar(content: Text('延迟检测失败：$e')));
     } finally {
       if (mounted) setState(() => _testingDelay = false);
+    }
+  }
+
+  Future<void> _selectFastestNode() async {
+    if (_selectingFastest || _testingDelay) return;
+    setState(() => _selectingFastest = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final groups = getCurrentGroups();
+      if (groups.isEmpty) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(const SnackBar(content: Text('暂无可用节点分组，请先刷新订阅')));
+        return;
+      }
+      final selectorGroups = groups
+          .where((g) => g.type == GroupType.Selector && g.all.isNotEmpty)
+          .toList();
+      final currentName = getCurrentGroupName();
+      final targetGroup = selectorGroups.isNotEmpty
+          ? selectorGroups.firstWhere(
+              (g) => g.name == currentName,
+              orElse: () => selectorGroups.first,
+            )
+          : groups.first;
+
+      ({String name, int delay})? pickBest() {
+        final allGroups = getGroups();
+        final selectedMap = ref.read(
+          currentProfileProvider.select((s) => s?.selectedMap ?? {}),
+        );
+        final defaultUrl = ref.read(realTestUrlProvider(targetGroup.testUrl));
+        final delayMap = ref.read(delayDataSourceProvider);
+        String? bestName;
+        int? bestDelay;
+        for (final proxy in targetGroup.all) {
+          final upper = proxy.name.trim().toUpperCase();
+          if (upper == 'DIRECT' ||
+              upper == 'REJECT' ||
+              upper == 'PASS' ||
+              upper == 'GLOBAL') {
+            continue;
+          }
+          final resolved = computeRealSelectedProxyState(
+            proxy.name,
+            groups: allGroups,
+            selectedMap: selectedMap,
+          );
+          if (resolved.proxyName.isEmpty) continue;
+          final url = resolved.testUrl.takeFirstValid([defaultUrl]);
+          final d = delayMap[url]?[resolved.proxyName];
+          if (d != null && d > 0) {
+            if (bestDelay == null || d < bestDelay) {
+              bestDelay = d;
+              bestName = proxy.name;
+            }
+          }
+        }
+        if (bestName == null || bestDelay == null) return null;
+        return (name: bestName, delay: bestDelay);
+      }
+
+      var best = pickBest();
+      if (best == null) {
+        await delayTestWithSummary(targetGroup.all, targetGroup.testUrl);
+        best = pickBest();
+      }
+      if (best == null) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('暂未测出可用低延迟节点，请检查本地网络或稍后重试')),
+          );
+        return;
+      }
+
+      ref
+          .read(profilesActionProvider.notifier)
+          .updateCurrentSelectedMap(targetGroup.name, best.name);
+      await ref
+          .read(proxiesActionProvider.notifier)
+          .changeProxy(groupName: targetGroup.name, proxyName: best.name);
+
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('⚡ 已为您切换至最快节点：${best.name}（${best.delay}ms）'),
+          ),
+        );
+    } catch (e) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('智能优选失败：$e')));
+    } finally {
+      if (mounted) setState(() => _selectingFastest = false);
     }
   }
 
@@ -210,6 +328,7 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
   @override
   void initState() {
     super.initState();
+    _loadAccountOverviewIfNeeded();
     ref.listenManual(providersProvider.select((state) => state.isNotEmpty), (
       prev,
       next,
@@ -251,6 +370,14 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
     final isLoading = ref.watch(loadingProvider(LoadingTag.proxies));
     final auth = ref.watch(xboardAuthProvider);
     final noPlan = auth.loggedIn && auth.subscribeUrl == null;
+    final overview = _accountOverview;
+    final isExhausted = overview != null && overview.isTrafficExhausted;
+    final isExpired = overview != null && overview.isExpiredAt(DateTime.now());
+    final bannerText = isExhausted
+        ? '本期套餐流量已用完${overview.nextResetAt != null ? "（下次自动重置已排期）" : ""}，续费套餐或加购「随心用」可立即恢复连接。'
+        : (isExpired
+              ? '当前套餐（${overview.planName ?? "套餐"}）已到期，续费后刷新即可立即恢复节点。'
+              : '当前账号暂无有效套餐，购买套餐后刷新即可获取节点。');
     return CommonScaffold(
       key: _scaffoldKey,
       isLoading: isLoading,
@@ -270,17 +397,33 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
                 color: Theme.of(context).colorScheme.secondaryContainer,
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.info_outline, size: 20),
-                  SizedBox(width: 10),
-                  Expanded(child: Text('当前账号暂无有效套餐，购买套餐后刷新即可获取节点。')),
+                  const Icon(Icons.info_outline, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(bannerText)),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const PlansPage()),
+                    ),
+                    child: Text(isExhausted || isExpired ? '去续费' : '购买套餐'),
+                  ),
                 ],
               ),
             ),
           Expanded(
             child: noPlan
-                ? const _NoPlanNodePlaceholder()
+                ? _NoPlanNodePlaceholder(
+                    title: isExhausted
+                        ? '本期流量已耗尽'
+                        : (isExpired ? '套餐已到期' : '暂无可用节点'),
+                    subtitle: isExhausted
+                        ? '${overview.planName ?? "当前套餐"} · 已用 ${(overview.usedBytes / 1073741824).toStringAsFixed(2)} / ${(overview.transferEnable / 1073741824).toStringAsFixed(2)} GB'
+                        : (isExpired
+                              ? '${overview.planName ?? "当前套餐"} 已到期'
+                              : '当前账号没有有效套餐'),
+                  )
                 : switch (proxiesType) {
                     ProxiesType.tab => ProxiesTabView(key: _proxiesTabKey),
                     ProxiesType.list => const ProxiesListView(),
@@ -292,6 +435,8 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
             refreshingSubscription: _refreshingSub,
             onTestDelay: !noPlan ? _testCurrentGroupDelay : null,
             testingDelay: _testingDelay,
+            onSelectFastest: !noPlan ? _selectFastestNode : null,
+            selectingFastest: _selectingFastest,
           ),
         ],
       ),
@@ -300,7 +445,13 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
 }
 
 class _NoPlanNodePlaceholder extends StatelessWidget {
-  const _NoPlanNodePlaceholder();
+  final String title;
+  final String subtitle;
+
+  const _NoPlanNodePlaceholder({
+    this.title = '暂无可用节点',
+    this.subtitle = '当前账号没有有效套餐',
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -335,21 +486,21 @@ class _NoPlanNodePlaceholder extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '暂无可用节点',
+                    title,
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    '当前账号没有有效套餐',
+                    subtitle,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.hintColor,
                     ),
                   ),
                   const SizedBox(height: 7),
                   Text(
-                    '此卡片仅用于提示，不能连接，也不会执行延迟检测。购买套餐后点击刷新订阅获取节点。',
+                    '购买/续费套餐或加购「随心用」流量包后，点击下方「刷新订阅」即可立即恢复节点连接。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.hintColor,
                       height: 1.45,

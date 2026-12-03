@@ -117,6 +117,23 @@ class ProxyCard extends StatelessWidget {
         await container
             .read(proxiesActionProvider.notifier)
             .changeProxy(groupName: groupName, proxyName: nextProxyName);
+        if (groupName != GroupName.GLOBAL.name &&
+            container.read(patchClashConfigProvider).mode == Mode.global) {
+          final groups = container.read(groupsProvider);
+          final hasGlobalWithTarget = groups.any(
+            (g) =>
+                g.name == GroupName.GLOBAL.name &&
+                g.all.any((p) => p.name == groupName),
+          );
+          if (hasGlobalWithTarget) {
+            container
+                .read(profilesActionProvider.notifier)
+                .updateCurrentSelectedMap(GroupName.GLOBAL.name, groupName);
+            await container
+                .read(proxiesActionProvider.notifier)
+                .changeProxy(groupName: GroupName.GLOBAL.name, proxyName: groupName);
+          }
+        }
         container.read(proxiesActionProvider.notifier).updateGroupsDebounce();
         if (context.mounted) {
           ScaffoldMessenger.of(context)

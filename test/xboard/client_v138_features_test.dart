@@ -1,5 +1,8 @@
 import 'dart:ffi';
 
+import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/xboard/default_proxy_selection.dart';
 import 'package:fl_clash/xboard/xboard_api.dart';
 import 'package:fl_clash/xboard/xboard_endpoint.dart';
 import 'package:fl_clash/xboard/xboard_sync.dart';
@@ -129,6 +132,42 @@ void main() {
         ),
         isTrue,
       );
+    });
+  });
+
+  group('v0.8.139 Global Mode Proxy Selection Alignment', () {
+    test('aligns GLOBAL to primary selector group even if previously pinned to first node', () {
+      final groups = [
+        Group(
+          name: 'TianTi',
+          type: GroupType.Selector,
+          all: [
+            Proxy(name: '【高速】🇺🇸 美国洛杉矶【三网优化Ⅰ】', type: 'Vless'),
+            Proxy(name: '【高速】🇯🇵 日本东京【三网优化Ⅰ】', type: 'Vless'),
+          ],
+        ),
+        Group(
+          name: 'GLOBAL',
+          type: GroupType.Selector,
+          all: [
+            Proxy(name: 'DIRECT', type: 'Direct'),
+            Proxy(name: 'TianTi', type: 'Selector'),
+            Proxy(name: '【高速】🇺🇸 美国洛杉矶【三网优化Ⅰ】', type: 'Vless'),
+            Proxy(name: '【高速】🇯🇵 日本东京【三网优化Ⅰ】', type: 'Vless'),
+          ],
+        ),
+      ];
+
+      final next = withDefaultProxySelections(
+        groups: groups,
+        selectedMap: {
+          'TianTi': '【高速】🇯🇵 日本东京【三网优化Ⅰ】',
+          'GLOBAL': '【高速】🇺🇸 美国洛杉矶【三网优化Ⅰ】',
+        },
+      );
+
+      expect(next['TianTi'], '【高速】🇯🇵 日本东京【三网优化Ⅰ】');
+      expect(next['GLOBAL'], 'TianTi');
     });
   });
 }

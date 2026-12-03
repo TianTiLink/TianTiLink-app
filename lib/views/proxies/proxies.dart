@@ -32,7 +32,6 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
   bool _isTab = false;
   bool _refreshingSub = false;
   bool _testingDelay = false;
-  bool _selectingFastest = false;
   XboardSubscribe? _accountOverview;
 
   Future<void> _loadAccountOverviewIfNeeded() async {
@@ -140,102 +139,6 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
         ..showSnackBar(SnackBar(content: Text('延迟检测失败：$e')));
     } finally {
       if (mounted) setState(() => _testingDelay = false);
-    }
-  }
-
-  Future<void> _selectFastestNode() async {
-    if (_selectingFastest || _testingDelay) return;
-    setState(() => _selectingFastest = true);
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      final groups = getCurrentGroups();
-      if (groups.isEmpty) {
-        messenger
-          ..hideCurrentSnackBar()
-          ..showSnackBar(const SnackBar(content: Text('暂无可用节点分组，请先刷新订阅')));
-        return;
-      }
-      final selectorGroups = groups
-          .where((g) => g.type == GroupType.Selector && g.all.isNotEmpty)
-          .toList();
-      final currentName = getCurrentGroupName();
-      final targetGroup = selectorGroups.isNotEmpty
-          ? selectorGroups.firstWhere(
-              (g) => g.name == currentName,
-              orElse: () => selectorGroups.first,
-            )
-          : groups.first;
-
-      ({String name, int delay})? pickBest() {
-        final allGroups = getGroups();
-        final selectedMap = ref.read(
-          currentProfileProvider.select((s) => s?.selectedMap ?? {}),
-        );
-        final defaultUrl = ref.read(realTestUrlProvider(targetGroup.testUrl));
-        final delayMap = ref.read(delayDataSourceProvider);
-        String? bestName;
-        int? bestDelay;
-        for (final proxy in targetGroup.all) {
-          final upper = proxy.name.trim().toUpperCase();
-          if (upper == 'DIRECT' ||
-              upper == 'REJECT' ||
-              upper == 'PASS' ||
-              upper == 'GLOBAL') {
-            continue;
-          }
-          final resolved = computeRealSelectedProxyState(
-            proxy.name,
-            groups: allGroups,
-            selectedMap: selectedMap,
-          );
-          if (resolved.proxyName.isEmpty) continue;
-          final url = resolved.testUrl.takeFirstValid([defaultUrl]);
-          final d = delayMap[url]?[resolved.proxyName];
-          if (d != null && d > 0) {
-            if (bestDelay == null || d < bestDelay) {
-              bestDelay = d;
-              bestName = proxy.name;
-            }
-          }
-        }
-        if (bestName == null || bestDelay == null) return null;
-        return (name: bestName, delay: bestDelay);
-      }
-
-      var best = pickBest();
-      if (best == null) {
-        await delayTestWithSummary(targetGroup.all, targetGroup.testUrl);
-        best = pickBest();
-      }
-      if (best == null) {
-        messenger
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(content: Text('暂未测出可用低延迟节点，请检查本地网络或稍后重试')),
-          );
-        return;
-      }
-
-      ref
-          .read(profilesActionProvider.notifier)
-          .updateCurrentSelectedMap(targetGroup.name, best.name);
-      await ref
-          .read(proxiesActionProvider.notifier)
-          .changeProxy(groupName: targetGroup.name, proxyName: best.name);
-
-      messenger
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text('⚡ 已为您切换至最快节点：${best.name}（${best.delay}ms）'),
-          ),
-        );
-    } catch (e) {
-      messenger
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('智能优选失败：$e')));
-    } finally {
-      if (mounted) setState(() => _selectingFastest = false);
     }
   }
 
@@ -435,8 +338,6 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
             refreshingSubscription: _refreshingSub,
             onTestDelay: !noPlan ? _testCurrentGroupDelay : null,
             testingDelay: _testingDelay,
-            onSelectFastest: !noPlan ? _selectFastestNode : null,
-            selectingFastest: _selectingFastest,
           ),
         ],
       ),

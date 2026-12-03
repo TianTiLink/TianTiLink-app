@@ -301,9 +301,26 @@ class SetupAction extends _$SetupAction {
         .read(patchClashConfigProvider.notifier)
         .update((state) => state.copyWith(mode: mode));
     if (mode == Mode.global) {
-      ref
-          .read(proxiesActionProvider.notifier)
-          .updateCurrentGroupName(GroupName.GLOBAL.name);
+      final groups = ref.read(groupsProvider);
+      final others = groups
+          .where((g) => g.name != GroupName.GLOBAL.name && g.type == GroupType.Selector && g.all.isNotEmpty)
+          .toList();
+      if (others.isNotEmpty) {
+        final primary = others.first.name;
+        ref
+            .read(profilesActionProvider.notifier)
+            .updateCurrentSelectedMap(GroupName.GLOBAL.name, primary);
+        ref
+            .read(proxiesActionProvider.notifier)
+            .changeProxyDebounce(GroupName.GLOBAL.name, primary);
+        ref
+            .read(proxiesActionProvider.notifier)
+            .updateCurrentGroupName(primary);
+      } else {
+        ref
+            .read(proxiesActionProvider.notifier)
+            .updateCurrentGroupName(GroupName.GLOBAL.name);
+      }
     }
   }
 
